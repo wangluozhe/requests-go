@@ -46,6 +46,7 @@ from requests.exceptions import (
 )
 from requests.models import Response
 from requests.adapters import BaseAdapter
+from requests.cookies import extract_cookies_to_jar
 from requests.structures import CaseInsensitiveDict
 from requests.utils import (
     DEFAULT_CA_BUNDLE_PATH,
@@ -314,70 +315,47 @@ class TLSAdapter(BaseAdapter):
         # Set encoding.
         response.encoding = get_encoding_from_headers(response.headers)
 
-        # Check if this is a stream response
-        stream_body = getattr(resp, "_stream_body", None)
-        if stream_body is not None:
-            # Streaming mode: do NOT eagerly read the content.
-            # _content stays as False so requests' iter_content will use raw.
-            response.reason = resp.reason
-
-            if isinstance(req.url, bytes):
-                response.url = req.url.decode("utf-8")
-            else:
-                response.url = getattr(resp, "url", None) or req.url
-
-            response.cookies.update(resp.cookies)
-            response.request = req
-            response.connection = self
-
-            # Propagate stream metadata
-            response.stream_id = getattr(resp, "stream_id", "")
-            response._stream_body = stream_body
-
-            # Build the raw HTTPResponse with the StreamBody as the body
-            # source so iter_content / iter_lines work transparently.
-            resp_headers = HTTPHeaderDict(response.headers)
-            response.raw = HTTPResponse(
-                body=stream_body,
-                headers=resp_headers,
-                status=response.status_code,
-                reason=response.reason,
-                decode_content=False,
-                preload_content=False,
-            )
-
-            return response
-
-        # Normal (non-stream) response
-        response._content = resp.content
         response.reason = resp.reason
-
-        if isinstance(req.url, bytes):
-            response.url = req.url.decode("utf-8")
-        else:
-            response.url = req.url
-
-        # Add new cookies from the server.
-        response.cookies.update(resp.cookies)
-
-        # Give the Response some context.
         response.request = req
         response.connection = self
 
-        mock_socket = MockSocket(resp.raw)
-        httplib_resp = HTTPResponseClient(mock_socket)
-        httplib_resp.begin()
-        response.raw = HTTPResponse(
-            body=httplib_resp,
-            headers=HTTPHeaderDict(httplib_resp.getheaders()),
-            status=httplib_resp.status,
-            reason=httplib_resp.reason,
-            original_response=httplib_resp,
-            decode_content=False,
-            preload_content=False,
-            version=httplib_resp.version,
-        )
+        stream_body = getattr(resp, "_stream_body", None)
+        if stream_body is not None:
+            response.url = getattr(resp, "url", None) or req.url
+            response.stream_id = getattr(resp, "stream_id", "")
+            response._stream_body = stream_body
+            response.raw = HTTPResponse(
+                body=stream_body,
+                headers=HTTPHeaderDict(resp.msg.items()),
+                status=response.status_code,
+                reason=response.reason,
+                original_response=resp,
+                decode_content=False,
+                preload_content=False,
+            )
+        else:
+            response.url = req.url
+            response._content = resp.content
+            httplib_resp = HTTPResponseClient(MockSocket(resp.raw))
+            httplib_resp.begin()
+            response.raw = HTTPResponse(
+                body=httplib_resp,
+                headers=HTTPHeaderDict(httplib_resp.getheaders()),
+                status=httplib_resp.status,
+                reason=httplib_resp.reason,
+                original_response=httplib_resp,
+                decode_content=False,
+                preload_content=False,
+                version=httplib_resp.version,
+            )
+        if isinstance(req.url, bytes):
+            response.url = req.url.decode("utf-8")
 
+        if "Set-Cookie" in response.raw.headers:
+            extract_cookies_to_jar(response.cookies, req, response.raw)
+        else:
+            # Some native responses only supply structured cookie metadata.
+            response.cookies.update(resp.cookies)
         return response
 
     def get_connection(self, url, proxies=None):

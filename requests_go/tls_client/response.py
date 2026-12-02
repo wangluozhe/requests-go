@@ -6,7 +6,7 @@ import calendar
 from typing import Union
 from datetime import datetime
 from urllib.parse import urlparse
-from http.client import responses
+from http.client import HTTPMessage, responses
 
 from requests.cookies import RequestsCookieJar
 
@@ -195,6 +195,21 @@ def build_response(res: Union[dict, list]) -> Response:
     return response
 
 
+class _StreamResponse(Response):
+    """Expose stream headers and lifetime to urllib3 as an original_response."""
+
+    def __init__(self, stream_body):
+        super().__init__()
+        self._stream_body = stream_body
+        self.msg = HTTPMessage()
+
+    def close(self):
+        self._stream_body.close()
+
+    def isclosed(self):
+        return self._stream_body.closed
+
+
 def build_stream_response(meta: dict, stream_body) -> Response:
     """Build a Response for a streaming request.
 
@@ -210,7 +225,7 @@ def build_stream_response(meta: dict, stream_body) -> Response:
     stream_body : StreamBody
         An ``io.RawIOBase`` wrapper around ``stream_read`` / ``stream_close``.
     """
-    response = Response()
+    response = _StreamResponse(stream_body)
 
     # URL
     response.url = meta.get("url", "")
@@ -223,6 +238,8 @@ def build_stream_response(meta: dict, stream_body) -> Response:
     if meta.get("headers"):
         for header_key, header_values in meta["headers"].items():
             response_headers[header_key] = ",".join(header_values)
+            for value in header_values:
+                response.msg[header_key] = value
     response.headers = response_headers
 
     # Cookies
@@ -232,18 +249,12 @@ def build_stream_response(meta: dict, stream_body) -> Response:
     # Stream ID (useful for diagnostics / manual close)
     response.stream_id = meta.get("stream_id", "")
 
-    # Body — keep _content as False so requests knows to stream
-    # We store the raw StreamBody for direct access too
-    response._stream_body = stream_body
-
     # Build a synthetic raw (bytes) for compatibility with the normal
     # HTTP/1.1 parser path — but this is just the status line + headers.
     status_code = response.status_code or 200
     reason_phrase = responses.get(status_code, "")
     status_line = f"HTTP/1.1 {status_code} {reason_phrase}\r\n"
-    header_lines = ""
-    for k, v in response_headers.items():
-        header_lines += f"{k}: {v}\r\n"
+    header_lines = "".join(f"{k}: {v}\r\n" for k, v in response.msg.items())
     synthetic_raw = (status_line + header_lines + "\r\n").encode("utf-8")
     response.raw = synthetic_raw
 

@@ -269,7 +269,11 @@ class Session(requests.Session):
         send_kwargs.update(settings)
 
         resp = self.send(prep, **send_kwargs)
-        self.cookies.update(resp.cookies)  # session更新cookies
+        # Session.send already persisted cookies from the original response headers.
+        if resp.cookies:
+            original = getattr(resp.raw, "_original_response", None)
+            if original is None or "Set-Cookie" not in original.msg:
+                self.cookies.update(resp.cookies)
 
         return resp
 
